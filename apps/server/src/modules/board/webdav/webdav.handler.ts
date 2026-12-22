@@ -7,7 +7,7 @@ import { FileAreaUc } from '../uc';
 import { WebDavFilesStorageClient } from './webdav-files-storage.client';
 import { WebDavLockStore } from './webdav-lock.store';
 import { MAX_VIRTUAL_FILE_BYTES, WebDavVirtualFile, WebDavVirtualFileStore } from './webdav-virtual-file.store';
-import { isSystemFileName, sanitizeName } from './webdav-names';
+import { isSystemFileName, normalizeName, sanitizeName } from './webdav-names';
 import {
 	FileResource,
 	isCollection,
@@ -679,7 +679,7 @@ export class WebDavHandler {
 			return path
 				.split('/')
 				.filter((segment) => segment.length > 0)
-				.map((segment) => decodeURIComponent(segment));
+				.map((segment) => normalizeName(decodeURIComponent(segment)));
 		} catch {
 			throw WebDavError.badRequest('Malformed path');
 		}
