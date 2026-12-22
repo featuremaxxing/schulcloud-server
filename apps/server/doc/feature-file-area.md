@@ -27,7 +27,9 @@ Stand, Funktionsweise, Grenzen und Gedanken zur Übernahme in die NBC. Stand: 28
   - Ist er größer, erscheint ein Link.
 - **Netzlaufwerk (WebDAV)** (`modules/board/webdav`):
   - Nur für Lehrkräfte, die Anmeldung läuft über ein App-Passwort.
-  - Es zeigt Räume → Dateibereiche → Ordner.
+  - Es zeigt Räume → Dateibereiche → Ordner. Räume ohne Dateibereich erscheinen nicht.
+  - Ordner lassen sich anlegen, umbenennen und verschieben, auch in einen anderen Dateibereich. Links auf Karten folgen.
+  - Ein neuer Ordner direkt in einem Raum wird ein neuer Dateibereich. Er ist zuerst ein Entwurf, wie in der Web-App.
   - Beim Verschieben behält die Datei ihre ID. Dafür ist der Move-Endpunkt in file-storage nötig.
 - **Raum kopieren** kopiert Ordner und Dateien mit. Links auf Karten zeigen danach auf die Kopien.
 - **Löschen** entfernt die Dateien in files-storage mit.
@@ -45,7 +47,8 @@ Grundpfad: [`apps/server/src/modules/`](../src/modules/)
 | Ordner (Domain-Objekt) | [`board/domain/file-area-folder.do.ts`](../src/modules/board/domain/file-area-folder.do.ts) |
 | Element „Datei-Bereich“ auf Karten | [`board/domain/file-area-link-element.do.ts`](../src/modules/board/domain/file-area-link-element.do.ts) |
 | REST-Endpunkte | [`board/controller/file-area.controller.ts`](../src/modules/board/controller/file-area.controller.ts), DTOs in [`board/controller/dto/file-area/`](../src/modules/board/controller/dto/file-area/) |
-| Logik (Ordner anlegen, verschieben, `notifyFilesChanged`) | [`board/uc/file-area.uc.ts`](../src/modules/board/uc/file-area.uc.ts) |
+| Logik (Dateibereich und Ordner anlegen, umbenennen, verschieben, `notifyFilesChanged`) | [`board/uc/file-area.uc.ts`](../src/modules/board/uc/file-area.uc.ts) |
+| Links auf Karten ziehen beim Verschieben mit | [`board/service/file-area-link.service.ts`](../src/modules/board/service/file-area-link.service.ts) |
 | Live-Updates per Socket | [`board/service/file-area-notifier.service.ts`](../src/modules/board/service/file-area-notifier.service.ts) |
 | Raum kopieren und Löschen | [`board/service/internal/board-node-copy.service.ts`](../src/modules/board/service/internal/board-node-copy.service.ts), [`board-node-delete-hooks.service.ts`](../src/modules/board/service/internal/board-node-delete-hooks.service.ts) |
 | Netzlaufwerk (WebDAV): Controller, Handler, Sperren, macOS-Hilfsdateien, Anmeldung | [`board/webdav/`](../src/modules/board/webdav/), Modul in [`board/board-webdav-api.module.ts`](../src/modules/board/board-webdav-api.module.ts) |
@@ -84,6 +87,9 @@ Nur der Move-Endpunkt aus [#4](https://github.com/featuremaxxing/file-storage/pu
 - **Ordnerbaum:** Er wird bei jedem Öffnen komplett geladen. Hunderte Ordner gehen, Tausende würden spürbar langsam.
 - **Fehlende Funktionen:** keine Suche, keine Versionen, kein Papierkorb im Dateibereich. Schüler:innen können nicht hochladen.
 - **Netzlaufwerk:**
+  - Räume lassen sich nur in der Web-App anlegen, umbenennen und löschen. Dateibereiche lassen sich nur dort löschen.
+  - Ein Ordner lässt sich nicht auf die Raumebene ziehen und damit zum Dateibereich machen.
+  - Ordner lassen sich nicht in Räume einer anderen Schule verschieben, weil die Dateien pro Schule gespeichert sind.
   - Sperren und macOS-Hilfsdateien (`._*`, `.DS_Store`) leben nur im Arbeitsspeicher eines Server-Prozesses.
   - Sperren werden nur zum Schein vergeben. Gleichzeitiges Bearbeiten über Web und Laufwerk ist nicht geschützt.
 - **Löschen:** Es läuft im Hintergrund, ohne Wiederholung. Schlägt es fehl, bleiben die Dateien in S3 liegen.

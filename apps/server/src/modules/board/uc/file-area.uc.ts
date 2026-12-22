@@ -1,18 +1,29 @@
-import { AuthorizationService } from '@modules/authorization';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Action, AuthorizationService } from '@modules/authorization';
+import { RoomService } from '@modules/room';
+import { RoomMembershipService } from '@modules/room-membership';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { throwForbiddenIfFalse } from '@shared/common/utils';
+import { Permission } from '@shared/domain/interface';
 import { EntityId } from '@shared/domain/types';
 import { BoardNodeRule, BoardOperation } from '../authorisation/board-node.rule';
+import { BOARD_CONFIG_TOKEN, BoardConfig } from '../board.config';
 import {
 	AnyBoardNode,
 	BoardExternalReferenceType,
+	BoardLayout,
 	BoardNodeFactory,
 	ColumnBoard,
 	FileAreaFolder,
 	isColumnBoard,
 	isFileAreaFolder,
 } from '../domain';
-import { BoardNodeAuthorizableService, BoardNodeService, ColumnBoardService, FileAreaNotifier } from '../service';
+import {
+	BoardNodeAuthorizableService,
+	BoardNodeService,
+	ColumnBoardService,
+	FileAreaLinkService,
+	FileAreaNotifier,
+} from '../service';
 import { sanitizeName } from '../webdav/webdav-names';
 
 @Injectable()
@@ -24,7 +35,11 @@ export class FileAreaUc {
 		private readonly boardNodeService: BoardNodeService,
 		private readonly boardNodeFactory: BoardNodeFactory,
 		private readonly fileAreaNotifier: FileAreaNotifier,
-		private readonly columnBoardService: ColumnBoardService
+		private readonly fileAreaLinkService: FileAreaLinkService,
+		private readonly columnBoardService: ColumnBoardService,
+		private readonly roomService: RoomService,
+		private readonly roomMembershipService: RoomMembershipService,
+		@Inject(BOARD_CONFIG_TOKEN) private readonly config: BoardConfig
 	) {}
 
 	// the file areas of a room the user can read, e.g. to pick a link target
@@ -67,6 +82,38 @@ export class FileAreaUc {
 		return { board, folders, allowedOperations };
 	}
 
+	// Like creating it in the web app: the new file area is a draft until it is published there.
+	public async createFileArea(userId: EntityId, roomId: EntityId, title: string): Promise<ColumnBoard> {
+		if (!this.config.featureBoardFileAreaEnabled) {
+			throw new BadRequestException('File areas are not enabled');
+		}
+
+		const user = await this.authorizationService.getUserWithPermissions(userId);
+		const roomAuthorizable = await this.roomMembershipService.getRoomAuthorizable(roomId);
+		this.authorizationService.checkPermission(user, roomAuthorizable, {
+			action: Action.write,
+			requiredPermissions: [Permission.ROOM_EDIT_CONTENT],
+		});
+
+		const board = this.boardNodeFactory.buildColumnBoard({
+			context: { type: BoardExternalReferenceType.Room, id: roomId },
+			title,
+			layout: BoardLayout.FILES,
+		});
+		await this.boardNodeService.addRoot(board);
+
+		return board;
+	}
+
+	public async renameFileArea(userId: EntityId, boardId: EntityId, title: string): Promise<ColumnBoard> {
+		const board = await this.findFileArea(boardId);
+		await this.checkPermission(userId, board, 'updateBoardTitle');
+
+		await this.boardNodeService.updateTitle(board, title);
+
+		return board;
+	}
+
 	public async createFolder(userId: EntityId, parentId: EntityId, title: string): Promise<FileAreaFolder> {
 		const parent = await this.findContainer(parentId);
 		await this.checkPermission(userId, parent, 'createElement');
@@ -93,9 +140,6 @@ export class FileAreaUc {
 		const folder = await this.findFolder(folderId);
 		const toParent = await this.findContainer(toParentId);
 
-		if (toParent.rootId !== folder.rootId) {
-			throw new BadRequestException('Folders can only be moved within the same file area');
-		}
 		// a folder must not end up inside itself or one of its own descendants
 		if (toParent.id === folder.id || toParent.path.includes(folder.id)) {
 			throw new BadRequestException('A folder cannot be moved into itself');
@@ -103,12 +147,27 @@ export class FileAreaUc {
 
 		await this.checkPermission(userId, folder, 'moveElement');
 
+		const fromBoardId = folder.rootId;
+		const isOtherFileArea = toParent.rootId !== fromBoardId;
+		if (isOtherFileArea) {
+			await this.checkPermission(userId, toParent, 'createElement');
+			await this.checkSameStorageLocation(fromBoardId, toParent.rootId);
+		}
+
 		const fromParent = await this.findContainer(folder.parentId);
 		if (fromParent.id !== toParent.id) {
 			folder.title = this.uniqueTitle(toParent, folder.title, folder);
 			await this.boardNodeService.move(folder, toParent);
 			await this.boardNodeService.save(folder);
-			this.fileAreaNotifier.foldersChanged(folder.rootId, [fromParent.id, toParent.id]);
+
+			if (isOtherFileArea) {
+				const movedFolderIds = [folder, ...this.collectFolders(folder)].map(({ id }) => id);
+				await this.fileAreaLinkService.followFolders(movedFolderIds, fromBoardId, toParent.rootId);
+				this.fileAreaNotifier.foldersChanged(fromBoardId, [fromParent.id]);
+				this.fileAreaNotifier.foldersChanged(toParent.rootId, [toParent.id]);
+			} else {
+				this.fileAreaNotifier.foldersChanged(fromBoardId, [fromParent.id, toParent.id]);
+			}
 		}
 
 		return folder;
@@ -147,6 +206,22 @@ export class FileAreaUc {
 		}
 
 		return board;
+	}
+
+	// The files of a folder stay where they are in the file storage, which is the school of the room.
+	private async checkSameStorageLocation(fromBoardId: EntityId, toBoardId: EntityId): Promise<void> {
+		const [from, to] = await Promise.all([this.findFileArea(fromBoardId), this.findFileArea(toBoardId)]);
+		if (from.context.id === to.context.id) {
+			return;
+		}
+
+		const [fromRoom, toRoom] = await Promise.all([
+			this.roomService.getSingleRoom(from.context.id),
+			this.roomService.getSingleRoom(to.context.id),
+		]);
+		if (fromRoom.schoolId !== toRoom.schoolId) {
+			throw new BadRequestException('Folders cannot be moved to a room of another school');
+		}
 	}
 
 	private async findFolder(folderId: EntityId): Promise<FileAreaFolder> {

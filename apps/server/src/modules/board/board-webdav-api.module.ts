@@ -8,6 +8,7 @@ import { RoomMembershipModule } from '@modules/room-membership';
 import { HttpModule } from '@nestjs/axios';
 import { forwardRef, Module } from '@nestjs/common';
 import { RoomModule } from '../room';
+import { BOARD_CONFIG_TOKEN, BoardConfig } from './board.config';
 import { BoardModule } from './board.module';
 import { FileAreaUc } from './uc';
 import {
@@ -29,6 +30,7 @@ import { WebDavHandler } from './webdav/webdav.handler';
 // authenticates differently (app passwords) and must not depend on the REST controllers.
 @Module({
 	imports: [
+		ConfigurationModule.register(BOARD_CONFIG_TOKEN, BoardConfig),
 		ConfigurationModule.register(WEBDAV_CONFIG_TOKEN, WebDavConfig),
 		ConfigurationModule.register(WEBDAV_TIMEOUT_CONFIG_TOKEN, WebDavTimeoutConfig),
 		AppPasswordModule,

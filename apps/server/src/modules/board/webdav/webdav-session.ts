@@ -38,6 +38,10 @@ export class WebDavSession {
 		this.boardTrees.delete(boardId);
 	}
 
+	public forgetFileAreas(contextId: EntityId): void {
+		this.boardsOfContext.delete(contextId);
+	}
+
 	public forgetFiles(elementId: EntityId): void {
 		this.files.delete(elementId);
 	}

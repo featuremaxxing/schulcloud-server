@@ -1,4 +1,6 @@
 /* eslint-disable no-process-env */
+import { createMock } from '@golevelup/ts-jest';
+import { type FileDto, FilesStorageClientAdapterService } from '@infra/files-storage-amqp-client';
 import { EntityManager } from '@mikro-orm/mongodb';
 import { AppPasswordService } from '@modules/app-password';
 import { courseEntityFactory } from '@modules/course/testing';
@@ -7,6 +9,7 @@ import { groupEntityFactory } from '@modules/group/testing';
 import { roomMembershipEntityFactory } from '@modules/room-membership/testing';
 import { roomEntityFactory } from '@modules/room/testing';
 import { RoomRolesTestFactory } from '@modules/room/testing/room-roles.test.factory';
+import { schoolEntityFactory } from '@modules/school/testing';
 import { ServerTestModule } from '@modules/server/server.app.module';
 import { HttpStatus, type INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
@@ -17,7 +20,7 @@ import { Readable } from 'node:stream';
 import SuperTest from 'supertest/lib/test';
 import { BoardExternalReferenceType, BoardLayout, BoardNodeType } from '../../domain';
 import { BoardNodeEntity } from '../../repo';
-import { columnBoardEntityFactory, fileAreaFolderEntityFactory } from '../../testing';
+import { columnBoardEntityFactory, fileAreaFolderEntityFactory, fileAreaLinkElementEntityFactory } from '../../testing';
 import { createWebDavPreMiddleware } from '../webdav-pre.middleware';
 import { WEBDAV_ROUTE } from '../webdav.constants';
 import { WebDavFilesStorageClient } from '../webdav-files-storage.client';
@@ -31,10 +34,17 @@ describe('webdav drive (api)', () => {
 
 	beforeAll(async () => {
 		process.env.FEATURE_WEBDAV_ENABLED = 'true';
+		process.env.FEATURE_BOARD_FILE_AREA_ENABLED = 'true';
 
 		const module: TestingModule = await Test.createTestingModule({ imports: [ServerTestModule] })
 			.overrideProvider(WebDavFilesStorageClient)
 			.useValue(filesStorage)
+			.overrideProvider(FilesStorageClientAdapterService)
+			.useValue(
+				createMock<FilesStorageClientAdapterService>({
+					listFilesOfParent: async (parentId) => (await filesStorage.list('', '', parentId)) as unknown as FileDto[],
+				})
+			)
 			.compile();
 
 		app = module.createNestApplication();
@@ -48,6 +58,7 @@ describe('webdav drive (api)', () => {
 	afterAll(async () => {
 		await app.close();
 		delete process.env.FEATURE_WEBDAV_ENABLED;
+		delete process.env.FEATURE_BOARD_FILE_AREA_ENABLED;
 	});
 
 	beforeEach(async () => {
@@ -66,7 +77,8 @@ describe('webdav drive (api)', () => {
 
 	const areaPath = '/webdav/Physik/Dateien';
 
-	const setup = async () => {
+	// "Archiv" is a second file area of the room, or of the room "Chemie" if that is given
+	const setup = async (options: { chemistry?: { readOnly?: boolean; otherSchool?: boolean } } = {}) => {
 		const { teacherAccount, teacherUser } = UserAndAccountTestFactory.buildTeacher();
 		const { studentAccount, studentUser } = UserAndAccountTestFactory.buildStudent({ school: teacherUser.school });
 		// a room without an owner is locked, see BoardNodeAuthorizable.boardConfiguration.isLocked
@@ -92,10 +104,15 @@ describe('webdav drive (api)', () => {
 			],
 			organization: teacherUser.school,
 		});
-		const roomMembership = roomMembershipEntityFactory.build({ roomId: room.id, userGroupId: userGroup.id });
+		const roomMembership = roomMembershipEntityFactory.build({
+			roomId: room.id,
+			userGroupId: userGroup.id,
+			schoolId: room.schoolId,
+		});
 		const emptyRoomMembership = roomMembershipEntityFactory.build({
 			roomId: emptyRoom.id,
 			userGroupId: emptyRoomGroup.id,
+			schoolId: emptyRoom.schoolId,
 		});
 		const course = courseEntityFactory.build({ name: 'Mathe 7b', school: teacherUser.school, teachers: [teacherUser] });
 
@@ -120,6 +137,29 @@ describe('webdav drive (api)', () => {
 			])
 			.flush();
 
+		const { chemistry } = options;
+		const otherSchool = schoolEntityFactory.buildWithId();
+		const chemistryRoom = roomEntityFactory.buildWithId({
+			name: 'Chemie',
+			schoolId: chemistry?.otherSchool ? otherSchool.id : teacherUser.school.id,
+		});
+		if (chemistry) {
+			const chemistryGroup = groupEntityFactory.buildWithId({
+				type: GroupEntityTypes.ROOM,
+				users: [
+					{ user: owner, role: roomOwnerRole },
+					{ user: teacherUser, role: chemistry.readOnly ? roomViewerRole : roomEditorRole },
+				],
+				organization: teacherUser.school,
+			});
+			const membership = roomMembershipEntityFactory.build({
+				roomId: chemistryRoom.id,
+				userGroupId: chemistryGroup.id,
+				schoolId: chemistryRoom.schoolId,
+			});
+			await em.persist([otherSchool, chemistryRoom, chemistryGroup, membership]).flush();
+		}
+
 		const board = columnBoardEntityFactory.build({
 			title: 'Dateien',
 			layout: BoardLayout.FILES,
@@ -143,13 +183,24 @@ describe('webdav drive (api)', () => {
 		const folderA = fileAreaFolderEntityFactory.withParent(board).build({ title: 'A' });
 		const folderB = fileAreaFolderEntityFactory.withParent(folderA).build({ title: 'B' });
 		const folderC = fileAreaFolderEntityFactory.withParent(board).build({ title: 'C' });
-		await em.persist([board, normalBoard, normalBoardInEmptyRoom, courseBoard, folderA, folderB, folderC]).flush();
+		const archive = columnBoardEntityFactory.build({
+			title: 'Archiv',
+			layout: BoardLayout.FILES,
+			context: { id: chemistry ? chemistryRoom.id : room.id, type: BoardExternalReferenceType.Room },
+			isVisible: true,
+		});
+		const link = fileAreaLinkElementEntityFactory
+			.withParent(normalBoard)
+			.build({ fileAreaId: board.id, targetType: 'folder', targetId: folderB.id });
+		await em
+			.persist([board, normalBoard, normalBoardInEmptyRoom, courseBoard, folderA, folderB, folderC, archive, link])
+			.flush();
 		em.clear();
 
 		const { token: teacherToken } = await appPasswordService.create(teacherUser.id, 'test');
 		const { token: studentToken } = await appPasswordService.create(studentUser.id, 'test');
 
-		return { teacherToken, studentToken, board, folderA, folderB, folderC };
+		return { teacherToken, studentToken, room, board, folderA, folderB, folderC, archive, normalBoard, link };
 	};
 
 	const folders = (): Promise<BoardNodeEntity[]> => {
@@ -342,9 +393,9 @@ describe('webdav drive (api)', () => {
 
 			const top = await dav('MKCOL', `${areaPath}/Neu`, teacherToken);
 			const nested = await dav('MKCOL', `${areaPath}/A/B/Tief`, teacherToken);
-			const inRoom = await dav('MKCOL', '/webdav/Physik/Neuer%20Bereich', teacherToken);
+			const atRoot = await dav('MKCOL', '/webdav/Neuer%20Raum', teacherToken);
 
-			expect([top.status, nested.status, inRoom.status]).toEqual([201, 201, 403]);
+			expect([top.status, nested.status, atRoot.status]).toEqual([201, 201, 403]);
 			const created = (await folders()).find((node) => node.title === 'Tief');
 			expect(created?.path).toContain(folderB.id);
 		});
@@ -377,6 +428,143 @@ describe('webdav drive (api)', () => {
 
 			expect([deleted.status, area.status]).toEqual([HttpStatus.NO_CONTENT, HttpStatus.FORBIDDEN]);
 			expect((await folders()).map((node) => node.id)).toEqual([folderC.id]);
+		});
+	});
+
+	describe('file areas as folders of a room', () => {
+		const fileAreas = (): Promise<BoardNodeEntity[]> => {
+			em.clear();
+
+			return em.find(BoardNodeEntity, { type: BoardNodeType.COLUMN_BOARD, layout: BoardLayout.FILES });
+		};
+
+		it('should create a file area for a new folder in a room and rename it, as the Finder does', async () => {
+			const { teacherToken, room } = await setup();
+
+			const create = await dav('MKCOL', '/webdav/Physik/Neuer%20Ordner', teacherToken);
+			const rename = await dav('MOVE', '/webdav/Physik/Neuer%20Ordner/', teacherToken)
+				.set('Destination', '/webdav/Physik/Klausuren/')
+				.set('Overwrite', 'F');
+			const put = await dav('PUT', '/webdav/Physik/Klausuren/k1.txt', teacherToken).send('x');
+
+			expect([create.status, rename.status, put.status]).toEqual([201, 201, 201]);
+			const created = (await fileAreas()).find((node) => node.title === 'Klausuren');
+			expect(created?.context?.type).toEqual(BoardExternalReferenceType.Room);
+			expect(created?.context?.id).toEqual(room.id);
+			// a draft, as in the web app
+			expect(created?.isVisible).toBeFalsy();
+		});
+
+		it('should refuse a room the user can only read', async () => {
+			const { teacherToken } = await setup({ chemistry: { readOnly: true } });
+
+			const create = await dav('MKCOL', '/webdav/Chemie/Neu', teacherToken);
+			const rename = await dav('MOVE', '/webdav/Chemie/Archiv/', teacherToken).set('Destination', '/webdav/Chemie/X/');
+
+			expect([create.status, rename.status]).toEqual([HttpStatus.FORBIDDEN, HttpStatus.FORBIDDEN]);
+			expect((await fileAreas()).map((node) => node.title).sort()).toEqual(['Archiv', 'Dateien']);
+		});
+
+		it('should not create a second file area of the same name', async () => {
+			const { teacherToken } = await setup();
+
+			const response = await dav('MKCOL', areaPath, teacherToken);
+
+			expect(response.status).toEqual(HttpStatus.METHOD_NOT_ALLOWED);
+		});
+	});
+
+	describe('moving folders to another file area', () => {
+		it('should move the folder with its subfolders and files, and links to it follow', async () => {
+			const { teacherToken, archive, folderA, folderB, link } = await setup();
+			await dav('PUT', `${areaPath}/A/B/tief.txt`, teacherToken).send('y');
+
+			const move = await dav('MOVE', `${areaPath}/A/`, teacherToken).set('Destination', '/webdav/Physik/Archiv/A/');
+			const get = await dav('GET', '/webdav/Physik/Archiv/A/B/tief.txt', teacherToken);
+			const gone = await dav('PROPFIND', `${areaPath}/A/`, teacherToken);
+
+			expect([move.status, get.status, gone.status]).toEqual([201, 200, 404]);
+			expect(get.text).toEqual('y');
+			const all = await folders();
+			expect(all.find((node) => node.id === folderA.id)?.path).toEqual(`,${archive.id},`);
+			expect(all.find((node) => node.id === folderB.id)?.path).toEqual(`,${archive.id},${folderA.id},`);
+			expect((await em.findOneOrFail(BoardNodeEntity, link.id)).fileAreaId).toEqual(archive.id);
+		});
+
+		const linkFile = async (
+			parent: BoardNodeEntity,
+			fileAreaId: string,
+			targetId: string
+		): Promise<BoardNodeEntity> => {
+			const link = fileAreaLinkElementEntityFactory
+				.withParent(parent)
+				.build({ fileAreaId, targetType: 'file', targetId });
+			await em.persist(link).flush();
+			em.clear();
+
+			return link;
+		};
+		const fileAreaOf = async (link: BoardNodeEntity): Promise<string | undefined> => {
+			em.clear();
+
+			return (await em.findOneOrFail(BoardNodeEntity, link.id)).fileAreaId;
+		};
+
+		it('should let links to files in the folder follow, and leave links to other files alone', async () => {
+			const { teacherToken, normalBoard, board, folderB, archive } = await setup();
+			const moved = await filesStorage.upload('', '', folderB.id, 'tief.txt', Readable.from(Buffer.from('y')));
+			const other = await filesStorage.upload('', '', board.id, 'top.txt', Readable.from(Buffer.from('x')));
+			const movedLink = await linkFile(normalBoard, board.id, moved.id);
+			const otherLink = await linkFile(normalBoard, board.id, other.id);
+
+			const move = await dav('MOVE', `${areaPath}/A/`, teacherToken).set('Destination', '/webdav/Physik/Archiv/A/');
+
+			expect(move.status).toEqual(HttpStatus.CREATED);
+			expect(await fileAreaOf(movedLink)).toEqual(archive.id);
+			expect(await fileAreaOf(otherLink)).toEqual(board.id);
+		});
+
+		it('should let the link to a single moved file follow', async () => {
+			const { teacherToken, normalBoard, board, archive } = await setup();
+			const file = await filesStorage.upload('', '', board.id, 'top.txt', Readable.from(Buffer.from('x')));
+			const link = await linkFile(normalBoard, board.id, file.id);
+
+			const move = await dav('MOVE', `${areaPath}/top.txt`, teacherToken).set(
+				'Destination',
+				'/webdav/Physik/Archiv/top.txt'
+			);
+
+			expect(move.status).toEqual(HttpStatus.CREATED);
+			expect(await fileAreaOf(link)).toEqual(archive.id);
+		});
+
+		it('should refuse a target the user can only read', async () => {
+			const { teacherToken, folderA, board } = await setup({ chemistry: { readOnly: true } });
+
+			const move = await dav('MOVE', `${areaPath}/A/`, teacherToken).set('Destination', '/webdav/Chemie/Archiv/A/');
+
+			expect(move.status).toEqual(HttpStatus.FORBIDDEN);
+			expect((await folders()).find((node) => node.id === folderA.id)?.path).toEqual(`,${board.id},`);
+		});
+
+		it('should refuse a room of another school, whose files are stored elsewhere', async () => {
+			const { teacherToken, folderA, board } = await setup({ chemistry: { otherSchool: true } });
+
+			const move = await dav('MOVE', `${areaPath}/A/`, teacherToken).set('Destination', '/webdav/Chemie/Archiv/A/');
+
+			expect(move.status).toEqual(HttpStatus.BAD_REQUEST);
+			expect((await folders()).find((node) => node.id === folderA.id)?.path).toEqual(`,${board.id},`);
+		});
+	});
+
+	describe('moving folders to a room of the same school', () => {
+		it('should move the folder', async () => {
+			const { teacherToken, archive, folderA } = await setup({ chemistry: {} });
+
+			const move = await dav('MOVE', `${areaPath}/A/`, teacherToken).set('Destination', '/webdav/Chemie/Archiv/A/');
+
+			expect(move.status).toEqual(HttpStatus.CREATED);
+			expect((await folders()).find((node) => node.id === folderA.id)?.path).toEqual(`,${archive.id},`);
 		});
 	});
 

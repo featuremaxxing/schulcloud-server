@@ -340,6 +340,33 @@ export class BoardNodeRepo {
 		await this.em.flush();
 	}
 
+	// The files of a file area that are linked on cards.
+	public async findLinkedFileIds(fileAreaId: EntityId): Promise<EntityId[]> {
+		const links = await this.em.find(BoardNodeEntity, {
+			type: BoardNodeType.FILE_AREA_LINK_ELEMENT,
+			targetType: 'file',
+			fileAreaId,
+		});
+
+		return links.map((link) => link.targetId).filter((id): id is EntityId => !!id);
+	}
+
+	// Links on cards to files or folders that moved to another file area follow them.
+	public async updateFileAreaLinks(targetIds: EntityId[], fileAreaId: EntityId): Promise<void> {
+		if (targetIds.length === 0) {
+			return;
+		}
+
+		const links = await this.em.find(BoardNodeEntity, {
+			type: BoardNodeType.FILE_AREA_LINK_ELEMENT,
+			targetId: { $in: targetIds },
+		});
+		links.forEach((link) => {
+			link.fileAreaId = fileAreaId;
+		});
+		await this.em.flush();
+	}
+
 	private async removeLearningPathSteps(filter: { linkedBoardId?: EntityId; linkedCardId?: EntityId }): Promise<void> {
 		const steps = await this.em.find(BoardNodeEntity, {
 			type: BoardNodeType.LEARNING_PATH_STEP,

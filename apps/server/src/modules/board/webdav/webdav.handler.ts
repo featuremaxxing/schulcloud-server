@@ -2,7 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { FileAreaNotifier } from '../service';
+import { FileAreaLinkService, FileAreaNotifier } from '../service';
 import { FileAreaUc } from '../uc';
 import { WebDavFilesStorageClient } from './webdav-files-storage.client';
 import { WebDavLockStore } from './webdav-lock.store';
@@ -56,7 +56,8 @@ export class WebDavHandler {
 		private readonly lockStore: WebDavLockStore,
 		private readonly virtualFiles: WebDavVirtualFileStore,
 		private readonly fileAreaUc: FileAreaUc,
-		private readonly fileAreaNotifier: FileAreaNotifier
+		private readonly fileAreaNotifier: FileAreaNotifier,
+		private readonly fileAreaLinkService: FileAreaLinkService
 	) {}
 
 	public async handle(ctx: WebDavRequestContext): Promise<void> {
@@ -272,13 +273,17 @@ export class WebDavHandler {
 		if (existing) {
 			throw WebDavError.methodNotAllowed();
 		}
-		if (!isContainer(parent)) {
-			// rooms and file areas themselves are managed in the web app
+		if (isContainer(parent)) {
+			await this.fileAreaUc.createFolder(ctx.session.userId, storageParentIdOf(parent), name);
+			ctx.session.forgetBoard(parent.board.id);
+		} else if (parent.kind === 'context') {
+			// the level of a room holds its file areas, so a new folder there is a new file area
+			await this.fileAreaUc.createFileArea(ctx.session.userId, parent.context.id, name);
+			ctx.session.forgetFileAreas(parent.context.id);
+		} else {
+			// rooms themselves are managed in the web app
 			throw WebDavError.forbidden('Cannot create a collection here');
 		}
-
-		await this.fileAreaUc.createFolder(ctx.session.userId, storageParentIdOf(parent), name);
-		ctx.session.forgetBoard(parent.board.id);
 
 		ctx.res.status(HttpStatus.CREATED).end();
 	}
@@ -480,7 +485,13 @@ export class WebDavHandler {
 
 		session.forgetFiles(source.parentId);
 		session.forgetFiles(targetParentId);
-		this.fileAreaNotifier.filesChanged(target.board.id, [source.parentId, targetParentId]);
+		if (source.board.id === target.board.id) {
+			this.fileAreaNotifier.filesChanged(target.board.id, [source.parentId, targetParentId]);
+		} else {
+			await this.fileAreaLinkService.followFile(moved.id, target.board.id);
+			this.fileAreaNotifier.filesChanged(source.board.id, [source.parentId]);
+			this.fileAreaNotifier.filesChanged(target.board.id, [targetParentId]);
+		}
 	}
 
 	private async deleteResource(session: WebDavSession, resource: WebDavResource): Promise<void> {
@@ -515,8 +526,13 @@ export class WebDavHandler {
 				await this.fileAreaUc.renameFolder(session.userId, resource.folder.id, name);
 				session.forgetBoard(resource.board.id);
 				return;
+			case 'board':
+				// file managers create "New folder" first and rename it afterwards
+				await this.fileAreaUc.renameFileArea(session.userId, resource.board.id, name);
+				session.forgetFileAreas(resource.context.id);
+				return;
 			default:
-				throw WebDavError.forbidden('File areas and rooms are renamed in the web app');
+				throw WebDavError.forbidden('Rooms are renamed in the web app');
 		}
 	}
 
