@@ -1,18 +1,23 @@
 # Feature „Dateibereich“
 
-Stand, Funktionsweise, Grenzen und Gedanken zur Übernahme in die NBC. Stand: 28.10.2026.
+Stand, Funktionsweise, Grenzen und Gedanken zur Übernahme in die NBC. Stand: 22.12.2026.
 
 ## Stand der Branches
 
-- **Auf main** (seit 29./30.09.2026):
+- **Auf main**, seit 29./30.09.2026:
   - WebDAV-Netzlaufwerk, Bereichstyp „Dateien“, Element „Datei-Bereich“, Verschieben ohne neue Datei-ID
   - schulcloud-server [#11](https://github.com/featuremaxxing/schulcloud-server/pull/11)–[#14](https://github.com/featuremaxxing/schulcloud-server/pull/14), nuxt-client [#20](https://github.com/featuremaxxing/nuxt-client/pull/20)–[#23](https://github.com/featuremaxxing/nuxt-client/pull/23), file-storage [#4](https://github.com/featuremaxxing/file-storage/pull/4)
+- **Auf main**, seit 22.12.2026:
+  - Ordner im Netzlaufwerk anlegen, umbenennen und verschieben, in schulcloud-server [#22](https://github.com/featuremaxxing/schulcloud-server/pull/22)
+  - Dateien und Ordner mit Umlauten im Finder löschen, kopieren und verschieben, in schulcloud-server [#23](https://github.com/featuremaxxing/schulcloud-server/pull/23)
+  - Seite „Netzlaufwerk“: Text zu Ordnern ergänzt, Fehler beim Kopieren des Passworts behoben, in nuxt-client [#31](https://github.com/featuremaxxing/nuxt-client/pull/31)
 - **Offen:**
   - ZIP-Download eines ganzen Bereichs und „Entpacken“, in nuxt-client [#24](https://github.com/featuremaxxing/nuxt-client/pull/24) und file-storage [#5](https://github.com/featuremaxxing/file-storage/pull/5)
-  - Stand 28.10.: 28 Commits hinter main, braucht ein Rebase
+  - Stand 22.12.: Der Branch in nuxt-client liegt 31 Commits hinter main und braucht ein Rebase. Der in file-storage ist auf dem Stand von main.
 - **Verworfen:**
   - Unterordner direkt in file-storage, in nuxt-client [#18](https://github.com/featuremaxxing/nuxt-client/pull/18) und file-storage [#3](https://github.com/featuremaxxing/file-storage/pull/3)
   - Ersetzt durch Ordner im Server
+- **Testinstanz:** https://nbc.almostready.dev läuft mit dem Stand von main (22.12.2026). Sie wird von Hand aktualisiert, ein Merge auf main ändert dort nichts.
 
 ## So funktioniert es
 
@@ -26,10 +31,12 @@ Stand, Funktionsweise, Grenzen und Gedanken zur Übernahme in die NBC. Stand: 28
   - Ein Ordner erscheint als Baum, bis Tiefe 3 und höchstens 50 Unterordner.
   - Ist er größer, erscheint ein Link.
 - **Netzlaufwerk (WebDAV)** (`modules/board/webdav`):
+  - Eigenes Flag `FEATURE_WEBDAV_ENABLED`, zusätzlich zum Flag des Dateibereichs.
   - Nur für Lehrkräfte, die Anmeldung läuft über ein App-Passwort.
   - Es zeigt Räume → Dateibereiche → Ordner. Räume ohne Dateibereich erscheinen nicht.
   - Ordner lassen sich anlegen, umbenennen und verschieben, auch in einen anderen Dateibereich. Links auf Karten folgen.
   - Ein neuer Ordner direkt in einem Raum wird ein neuer Dateibereich. Er ist zuerst ein Entwurf, wie in der Web-App.
+  - Umlaute gibt es in zwei Unicode-Formen (NFC und NFD), und macOS schickt beide, auch für dieselbe Datei. Der Server vergleicht deshalb alle Namen als NFC (`normalizeName` in `webdav-names.ts`).
   - Beim Verschieben behält die Datei ihre ID. Dafür ist der Move-Endpunkt in file-storage nötig.
 - **Raum kopieren** kopiert Ordner und Dateien mit. Links auf Karten zeigen danach auf die Kopien.
 - **Löschen** entfernt die Dateien in files-storage mit.
@@ -54,6 +61,7 @@ Grundpfad: [`apps/server/src/modules/`](../src/modules/)
 | Netzlaufwerk (WebDAV): Controller, Handler, Sperren, macOS-Hilfsdateien, Anmeldung | [`board/webdav/`](../src/modules/board/webdav/), Modul in [`board/board-webdav-api.module.ts`](../src/modules/board/board-webdav-api.module.ts) |
 | App-Passwörter | eigenes Modul [`app-password/`](../src/modules/app-password/) |
 | Feature-Flag `FEATURE_BOARD_FILE_AREA_ENABLED` | [`board/board.config.ts`](../src/modules/board/board.config.ts) |
+| Feature-Flag `FEATURE_WEBDAV_ENABLED` | [`board/webdav/webdav.config.ts`](../src/modules/board/webdav/webdav.config.ts), für die App-Passwörter [`app-password/app-password.config.ts`](../src/modules/app-password/app-password.config.ts) |
 | API-Tests | `board/controller/api-test/file-area*.api.spec.ts`, [`board/webdav/api-test/`](../src/modules/board/webdav/api-test/), [`room/api/test/room-copy-file-area.api.spec.ts`](../src/modules/room/api/test/room-copy-file-area.api.spec.ts) |
 
 ### nuxt-client
