@@ -431,6 +431,55 @@ describe('webdav drive (api)', () => {
 		});
 	});
 
+	// macOS sends "ä" as one character or as "a" plus a combining diaeresis, even for the same file
+	describe('names with umlauts in both unicode forms', () => {
+		const encode = (name: string, form: 'NFC' | 'NFD'): string => encodeURIComponent(name.normalize(form));
+
+		it('should find, move and delete files and folders by the decomposed name', async () => {
+			const { teacherToken } = await setup();
+			await dav('MKCOL', `/webdav/Physik/${encode('Arbeitsblätter', 'NFC')}`, teacherToken);
+			const nfc = `/webdav/Physik/${encode('Arbeitsblätter', 'NFC')}`;
+			const nfd = `/webdav/Physik/${encode('Arbeitsblätter', 'NFD')}`;
+			await dav('MKCOL', `${nfc}/${encode('Lösungen', 'NFC')}`, teacherToken);
+			await dav('PUT', `${nfc}/${encode('Übung.txt', 'NFC')}`, teacherToken).send('x');
+
+			const find = await dav('PROPFIND', `${nfd}/${encode('Übung.txt', 'NFD')}`, teacherToken).set('Depth', '0');
+			const move = await dav('MOVE', `${nfd}/${encode('Übung.txt', 'NFD')}`, teacherToken).set(
+				'Destination',
+				`${nfd}/${encode('Lösungen', 'NFD')}/${encode('Übung.txt', 'NFD')}`
+			);
+			const deleteFile = await dav(
+				'DELETE',
+				`${nfd}/${encode('Lösungen', 'NFD')}/${encode('Übung.txt', 'NFD')}`,
+				teacherToken
+			);
+			const deleteFolder = await dav('DELETE', `${nfd}/${encode('Lösungen', 'NFD')}`, teacherToken);
+
+			expect([find.status, move.status, deleteFile.status, deleteFolder.status]).toEqual([207, 201, 204, 204]);
+			expect(filesStorage.files.size).toEqual(0);
+		});
+
+		it('should store new names composed and not create a second entry for the other form', async () => {
+			const { teacherToken } = await setup();
+
+			const create = await dav('PUT', `${areaPath}/${encode('Übung.txt', 'NFD')}`, teacherToken).send('alt');
+			const replace = await dav('PUT', `${areaPath}/${encode('Übung.txt', 'NFC')}`, teacherToken).send('neu');
+
+			expect([create.status, replace.status]).toEqual([HttpStatus.CREATED, HttpStatus.NO_CONTENT]);
+			expect([...filesStorage.files.values()].map((file) => file.record.name)).toEqual(['Übung.txt'.normalize('NFC')]);
+		});
+
+		it('should find a file whose name was stored decomposed, e.g. uploaded in a browser on macOS', async () => {
+			const { teacherToken, board } = await setup();
+			await filesStorage.upload('', '', board.id, 'Übung.txt'.normalize('NFD'), Readable.from(Buffer.from('x')));
+
+			const composed = await dav('GET', `${areaPath}/${encode('Übung.txt', 'NFC')}`, teacherToken);
+			const decomposed = await dav('GET', `${areaPath}/${encode('Übung.txt', 'NFD')}`, teacherToken);
+
+			expect([composed.status, decomposed.status]).toEqual([HttpStatus.OK, HttpStatus.OK]);
+		});
+	});
+
 	describe('file areas as folders of a room', () => {
 		const fileAreas = (): Promise<BoardNodeEntity[]> => {
 			em.clear();

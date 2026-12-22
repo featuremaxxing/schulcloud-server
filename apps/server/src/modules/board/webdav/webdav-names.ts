@@ -9,8 +9,12 @@ const FORBIDDEN_CHARACTERS = /[/\\:*?"<>|]/g;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
 const MAX_NAME_LENGTH = 200;
 
+// "ä" can be one character (NFC) or "a" plus a combining diaeresis (NFD). They look the same, and macOS
+// sends both for the same file. Every name of the drive is compared and stored as NFC.
+export const normalizeName = (name: string): string => name.normalize('NFC');
+
 export const sanitizeName = (title: string | undefined, fallback: string): string => {
-	const cleaned = (title ?? '')
+	const cleaned = normalizeName(title ?? '')
 		.replace(CONTROL_CHARACTERS, ' ')
 		.replace(FORBIDDEN_CHARACTERS, '-')
 		.replace(/\s+/g, ' ')
